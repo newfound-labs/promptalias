@@ -57,16 +57,17 @@ class Phrase:
         self.text = text
         self.source = source
         self.regex = compile_phrase(text)
-        # The same pattern pinned to the start of the sentence. A phrasing that opens with a
-        # placeholder ("X should also handle Y") has no opening words to pin.
-        first = text.split()[0] if text.split() else "X"
-        self.lead = None
-        if self.regex and not PLACEHOLDER_RE.match(first.strip(".,!?;:")):
-            self.lead = re.compile(r"\A\W*" + LEAD_INS + self.regex.pattern[len(r"(?<!\w)"):], re.IGNORECASE)
         # Longer, more specific phrasings win; placeholders count for nothing.
         self.weight = len(re.sub(r"\s+", " ", strip_placeholders(text)))
         if source == "vocabulary":
             self.weight += VOCABULARY_BONUS
+
+    @property
+    def lead(self):
+        # A leading placeholder has no opening words to pin.
+        first = self.text.split(maxsplit=1)
+        if self.regex and first and not PLACEHOLDER_RE.match(first[0].strip(".,!?;:")):
+            return re.compile(r"\A\W*" + LEAD_INS + self.regex.pattern[len(r"(?<!\w)"):], re.IGNORECASE)
 
 
 def strip_placeholders(text):
@@ -116,13 +117,15 @@ def read_description(skill):
     return value
 
 
-def load_phrases(root=REPO):
+def load_phrases(root=REPO, enabled=None):
     phrases = []
     for skill in sorted(root.glob("*/SKILL.md")):
+        trigger = skill.parent.name
+        if enabled is not None and not enabled(trigger):
+            continue
         description = read_description(skill)
         if not description:
             continue
-        trigger = skill.parent.name
         for straight, curly in QUOTED_RE.findall(description):
             phrases.append(Phrase(trigger, straight or curly, "description"))
 
@@ -130,6 +133,8 @@ def load_phrases(root=REPO):
         try:
             data = json.loads(VOCABULARY.read_text(encoding="utf-8"))
             for trigger, own in sorted(data.get("prompts", {}).items()):
+                if enabled is not None and not enabled(trigger):
+                    continue
                 for text in own:
                     phrases.append(Phrase(trigger, text, "vocabulary"))
         except (ValueError, AttributeError, TypeError):
@@ -213,7 +218,7 @@ def main():
     try:
         payload = json.load(sys.stdin)
         cwd = payload.get("cwd")
-        phrases = [p for p in load_phrases() if installed(p.trigger, cwd)]
+        phrases = load_phrases(enabled=lambda trigger: installed(trigger, cwd))
         trigger, phrase, rivals = resolve(payload.get("prompt", ""), phrases)
         if not trigger:
             return 0
